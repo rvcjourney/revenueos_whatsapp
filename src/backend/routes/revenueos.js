@@ -14,7 +14,7 @@ const { parseSchedule } = require('../pacing')
 const { isMultiUser, runInWorkspace } = require('../workspace')
 const { projects } = require('../supabase-sync')
 const { runCampaign, cancelCampaign } = require('../scheduler')
-const { getDeviceStatus } = require('../whatsapp')
+const { getDeviceStatus, connectDevice, getQRCode, disconnectDevice } = require('../whatsapp')
 
 const MAX_RECIPIENTS = 1000
 const MIN_KEY_LENGTH = 32
@@ -183,6 +183,45 @@ router.post('/campaigns/:reference/cancel', inProject((req, res, { db }) => {
   if (['completed', 'cancelled'].includes(c.status)) throw new ApiError(409, `This campaign is already ${c.status}`)
   cancelCampaign(c.id)
   res.json(describe(db, byReference(db, c.external_ref)))
+}))
+
+// ─── Account + device linking (so RevenueOS can acknowledge the account and link a phone in-place) ───
+
+// Does this project have a WhatsApp account, and is a phone linked? (inProject 404s if there is none.)
+router.get('/account', inProject((req, res, { db, userId }) => {
+  const user = getMainDb().prepare('SELECT email, name, created_at FROM users WHERE id = ?').get(userId)
+  const devices = db.prepare('SELECT id, name, phone_number FROM devices').all()
+    .map((d) => ({ id: d.id, name: d.name, phone: d.phone_number, status: getDeviceStatus(d.id) }))
+  res.json({
+    exists: true,
+    email: user?.email || null,
+    created_at: user?.created_at || null,
+    devices,
+    connected: devices.some((d) => d.status === 'connected'),
+  })
+}))
+
+// Create a device and start linking. Poll GET /devices/:id for the QR, then the 'connected' status.
+router.post('/devices', inProject((req, res, { db, userId }) => {
+  const name = text(req.body?.name, 60, 'name') || `RevenueOS ${new Date().toISOString().slice(0, 10)}`
+  const id = Number(db.prepare("INSERT INTO devices (name, status, created_by) VALUES (?, 'disconnected', ?)").run(name, userId).lastInsertRowid)
+  connectDevice(id).catch((e) => console.error('[RevenueOS] connect:', e.message))
+  res.status(201).json({ device_id: id, status: 'connecting' })
+}))
+
+// One device's live status + QR (a data URL, ready for <img src>). qr is null once connected.
+router.get('/devices/:id', inProject((req, res, { db }) => {
+  const d = db.prepare('SELECT id, name, phone_number FROM devices WHERE id = ?').get(Number(req.params.id))
+  if (!d) throw new ApiError(404, 'No such device')
+  res.json({ device_id: d.id, name: d.name, phone: d.phone_number, status: getDeviceStatus(d.id), qr: getQRCode(d.id) })
+}))
+
+// Re-scan the QR for an existing device (e.g. it dropped off).
+router.post('/devices/:id/reconnect', inProject((req, res, { db }) => {
+  const d = db.prepare('SELECT id FROM devices WHERE id = ?').get(Number(req.params.id))
+  if (!d) throw new ApiError(404, 'No such device')
+  Promise.resolve(disconnectDevice(d.id)).catch(() => {}).finally(() => connectDevice(d.id).catch((e) => console.error('[RevenueOS] reconnect:', e.message)))
+  res.json({ device_id: d.id, status: 'connecting' })
 }))
 
 router.use((req, res) => res.status(404).json({ error: 'Not found' }))
