@@ -1,0 +1,46 @@
+services:
+  wamarketer:
+    build: .
+    container_name: revenueos_whatsapp_container
+    ports:
+      # 127.0.0.1 = only this computer can open it. Set BIND_ADDRESS=0.0.0.0 to allow your LAN
+      # (anyone on it can then sign up).
+      - "${BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-6010}:3001"
+    volumes:
+      - wamarketer_data:/data
+    env_file:
+      - path: .env # Supabase connection (optional)
+        required: false
+    environment:
+      - NODE_ENV=production
+      - SUPABASE_SYNC=1 # copies data to Supabase once .env has a connection
+      - USER_DATA_PATH=/data
+      - HOST=0.0.0.0
+      - PORT=3001
+      - SKIP_ACTIVATION=1
+      # Meta Cloud API (optional — fill in if using Meta API path)
+      # - WHATSAPP_ACCESS_TOKEN=your_token
+      # - WHATSAPP_PHONE_NUMBER_ID=your_phone_number_id
+      # - WHATSAPP_BUSINESS_ACCOUNT_ID=your_waba_id
+      # - WHATSAPP_WEBHOOK_VERIFY_TOKEN=wamarketer_webhook_secret_2026
+    networks:
+      - wamarketer_net
+    init: true # forward SIGTERM to node so stops are fast and clean
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3001/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  wamarketer_data:
+    driver: local
+
+networks:
+  wamarketer_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.20.0.0/24

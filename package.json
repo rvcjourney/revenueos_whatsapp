@@ -1,0 +1,82 @@
+{
+  "name": "wamarketer-pro",
+  "version": "1.0.0",
+  "description": "WAMarketer Pro - WhatsApp Marketing Desktop Software",
+  "main": "src/main/main.js",
+  "scripts": {
+    "dev": "concurrently \"npm run backend\" \"npm run frontend\" \"npm run electron\"",
+    "backend": "node src/backend/server.js",
+    "frontend": "vite",
+    "electron": "wait-on http://localhost:5173 && node scripts/launch-electron.js",
+    "build": "vite build && electron-builder",
+    "build:web": "vite build",
+    "backend:web": "node -r ./scripts/web-env.js src/backend/server.js",
+    "dev:web": "concurrently \"npm run backend:web\" \"npm run frontend\"",
+    "web": "docker compose up -d --build",
+    "web:stop": "docker compose down",
+    "web:logs": "docker compose logs -f",
+    "generate-key": "node scripts/generate-key.js",
+    "test": "jest --runInBand",
+    "test:watch": "jest --runInBand --watch"
+  },
+  "build": {
+    "appId": "com.wamarketer.pro",
+    "productName": "WAMarketer Pro",
+    "asar": false,
+    "directories": {
+      "output": "dist-electron"
+    },
+    "files": [
+      "src/main/**/*",
+      "src/backend/**/*",
+      "dist/**/*",
+      "package.json",
+      "node_modules/**/*"
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false
+    }
+  },
+  "dependencies": {
+    "@hapi/boom": "^10.0.1",
+    "@whiskeysockets/baileys": "^6.7.14",
+    "axios": "^1.16.1",
+    "cors": "^2.8.5",
+    "dotenv": "^17.4.2",
+    "express": "^4.18.3",
+    "multer": "^1.4.5-lts.1",
+    "node-cron": "^3.0.3",
+    "nodemailer": "^8.0.7",
+    "pg": "^8.23.1",
+    "pino": "^8.19.0",
+    "qrcode": "^1.5.3",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.2.1",
+    "autoprefixer": "^10.4.18",
+    "concurrently": "^8.2.2",
+    "electron": "^42.2.0",
+    "electron-builder": "^24.13.3",
+    "jest": "^30.4.2",
+    "lucide-react": "^0.363.0",
+    "postcss": "^8.4.35",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "react-router-dom": "^6.22.3",
+    "recharts": "^2.12.2",
+    "supertest": "^7.2.2",
+    "tailwindcss": "^3.4.1",
+    "vite": "^5.1.6",
+    "wait-on": "^7.2.0"
+  },
+  "overrides": {
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0"
+  }
+}

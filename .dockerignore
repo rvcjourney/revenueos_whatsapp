@@ -1,0 +1,13 @@
+node_modules
+dist
+dist-electron
+.git
+*.log
+.env
+.env.*
+uploads
+workspaces
+sessions
+database.db*
+tests
+.vscode
