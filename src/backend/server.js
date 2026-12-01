@@ -92,6 +92,7 @@ app.use('/api', (req, res, next) => {
     req.path === '/app-name' ||
     req.path === '/sse' || // checks its own ?token= below
     req.path === '/webhook' ||
+    req.path.startsWith('/v1/integrations/revenueos') || // checks X-RevenueOS-Key
     req.path.startsWith('/activate') ||
     (req.path === '/auth' && (req.method === 'POST' || req.method === 'DELETE')) ||
     (req.path === '/auth/status' && req.method === 'GET') ||
@@ -175,9 +176,14 @@ app.post('/api/auth', loginRateLimit, (req, res) => {
 })
 
 // ─── Signup (web version only — the desktop build uses license activation) ─────
+// SIGNUP_EMAILS=a@x.com,b@x.com limits signup to those emails. Not set = anyone can sign up.
+const signupEmails = () => (process.env.SIGNUP_EMAILS || '').toLowerCase().split(',').map((e) => e.trim()).filter(Boolean)
+
 // GET /api/auth/status — public, tells the login screen whether to offer signup
 app.get('/api/auth/status', (req, res) => {
-  const enabled = isMultiUser()
+  const allowed = signupEmails()
+  const isFree = (e) => !getMainDb().prepare('SELECT 1 FROM users WHERE email = ?').get(e)
+  const enabled = isMultiUser() && (!allowed.length || allowed.some(isFree))
   const hasUsers = !!getMainDb().prepare('SELECT 1 FROM users WHERE is_active = 1').get()
   res.json({ signupEnabled: enabled, needsSetup: enabled && !hasUsers })
 })
@@ -202,6 +208,8 @@ function validateSignup(req, res, next) {
   const email = String(req.body?.email || '').trim().toLowerCase()
   const password = String(req.body?.password || '')
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Enter a valid email' })
+  const allowed = signupEmails()
+  if (allowed.length && !allowed.includes(email)) return res.status(403).json({ error: 'Signup is not open for this email' })
   if (password.length < 8 || password.length > 200) return res.status(400).json({ error: 'Password must be at least 8 characters' })
   // Signup doesn't ask for a name
   req.signup = { name: email.split('@')[0], email, password }
@@ -311,6 +319,7 @@ app.post('/api/activate/otp/verify', (req, res) => {
 })
 
 // ─── API Routes ───────────────────────────────────────────────────────────────
+app.use('/api/v1/integrations/revenueos', require('./routes/revenueos'))
 app.use('/api/users', usersRouter)
 app.use('/api/clients', clientsRouter)
 app.use('/webhook', webhookRouter)

@@ -102,6 +102,7 @@ router.put('/:id', (req, res) => {
   const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(req.params.id)
   if (!campaign) return res.status(404).json({ error: 'Not found' })
   if (!canAccess(campaign, req)) return res.status(403).json({ error: 'Access denied' })
+  if (campaign.external_ref) return res.status(400).json({ error: 'Campaigns from RevenueOS cannot be edited here' })
   if (campaign.status !== 'draft') return res.status(400).json({ error: 'Only draft campaigns can be edited' })
 
   const { name, template_id, device_id, contact_group, scheduled_at, client_id, campaign_type } = req.body

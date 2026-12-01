@@ -262,3 +262,28 @@ SUPABASE_PROJECTS=account@email.com=project-key
 
 Accounts not listed in `SUPABASE_PROJECTS` are not copied. The status is shown in Settings.
 `reply_type` and `next_action` in `whatsapp_messages` belong to RevenueOS and are never written.
+
+## Server settings (`.env`)
+
+| Setting | What it does |
+|---|---|
+| `SIGNUP_EMAILS` | Comma-separated emails that may create an account. Not set: anyone can |
+| `REVENUEOS_KEY` | Secret for the RevenueOS API, at least 32 characters (`openssl rand -hex 32`) |
+| `SUPABASE_PROJECTS` | `account@email.com=project-key`; also tells the API which account a `client_reference` is |
+
+## RevenueOS API
+
+Base path `/api/v1/integrations/revenueos`, header `X-RevenueOS-Key`. `client_reference` goes in the
+body, or in the query for GET.
+
+| Call | What it does |
+|---|---|
+| `POST /launch` | Creates a draft. The same `reference` never creates a second one |
+| `GET /campaigns/:reference` | Status and counts |
+| `GET /campaigns/:reference/samples` | First 5 finished messages |
+| `POST /campaigns/:reference/approve` | Approves the draft |
+| `POST /campaigns/:reference/start` | Starts sending (approved drafts only) |
+| `POST /campaigns/:reference/cancel` | Stops it |
+| `GET /devices` | Linked phones and whether they are connected |
+
+A campaign's `schedule` can make the account's sending settings stricter, never looser.

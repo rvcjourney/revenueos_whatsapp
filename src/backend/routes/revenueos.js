@@ -1,0 +1,190 @@
+/**
+ * API for RevenueOS: /api/v1/integrations/revenueos
+ *
+ * Protected by the X-RevenueOS-Key header, not by a login. client_reference (the project) decides
+ * which account's data is used. Nothing is sent until a draft is approved and then started, and
+ * the account's own sending limits always apply.
+ */
+const crypto = require('crypto')
+const express = require('express')
+const router = express.Router()
+const { getDb, getMainDb } = require('../database')
+const { normalizePhone, isUnsubscribed } = require('../phone')
+const { parseSchedule } = require('../pacing')
+const { isMultiUser, runInWorkspace } = require('../workspace')
+const { projects } = require('../supabase-sync')
+const { runCampaign, cancelCampaign } = require('../scheduler')
+const { getDeviceStatus } = require('../whatsapp')
+
+const MAX_RECIPIENTS = 1000
+const MIN_KEY_LENGTH = 32
+const FIELDS = ['name', 'company', 'city', 'custom', 'phone']
+
+class ApiError extends Error {
+  constructor(status, message, extra) { super(message); this.status = status; this.extra = extra }
+}
+
+const sha = (v) => crypto.createHash('sha256').update(String(v)).digest()
+
+router.use((req, res, next) => {
+  const key = process.env.REVENUEOS_KEY || ''
+  if (!isMultiUser() || key.length < MIN_KEY_LENGTH) return res.status(503).json({ error: 'The RevenueOS API is not set up on this server' })
+  if (!crypto.timingSafeEqual(sha(req.get('X-RevenueOS-Key') || ''), sha(key))) return res.status(401).json({ error: 'Wrong or missing X-RevenueOS-Key' })
+  next()
+})
+
+// Runs the handler inside the workspace of the project's account
+const inProject = (handler) => (req, res) => {
+  const fail = (e) => {
+    if (!(e instanceof ApiError)) console.error('[RevenueOS]', e)
+    res.status(e instanceof ApiError ? e.status : 500).json({ error: e instanceof ApiError ? e.message : 'Internal error', ...e.extra })
+  }
+  try {
+    const ref = req.body?.client_reference || req.query.client_reference
+    if (typeof ref !== 'string' || !ref) throw new ApiError(400, 'client_reference is required')
+    const email = [...projects()].find(([, r]) => r === ref)?.[0]
+    const user = email && getMainDb().prepare('SELECT id FROM users WHERE is_active = 1 AND email = ?').get(email)
+    if (!user) throw new ApiError(404, 'No account is linked to this client_reference')
+    runInWorkspace(user.id, () => handler(req, res, { db: getDb(), userId: user.id }))
+  } catch (e) {
+    fail(e)
+  }
+}
+
+const text = (v, max, label) => {
+  if (v === undefined || v === null) return ''
+  if (!['string', 'number'].includes(typeof v)) throw new ApiError(400, `${label} must be text`)
+  if (String(v).length > max) throw new ApiError(400, `${label} is too long (max ${max})`)
+  return String(v).replace(/\0/g, '').trim()
+}
+
+function pickDevice(db, wanted) {
+  const all = db.prepare('SELECT * FROM devices').all()
+  if (!all.length) throw new ApiError(409, 'Link a phone in the app first (Devices)')
+  if (wanted === undefined || wanted === null || wanted === '') {
+    if (all.length === 1) return all[0]
+  } else {
+    const w = String(wanted).trim().toLowerCase()
+    const found = all.filter((d) => String(d.id) === w || d.name.toLowerCase() === w)
+    if (found.length === 1) return found[0]
+  }
+  throw new ApiError(400, 'device must be one of these names or ids', { devices: all.map((d) => ({ id: d.id, name: d.name })) })
+}
+
+function readMessage(message) {
+  if (!message || typeof message !== 'object') throw new ApiError(400, 'message is required')
+  const template = text(message.template, 4000, 'message.template')
+  if (!template) throw new ApiError(400, 'message.template is required')
+  if (message.media_url) throw new ApiError(400, 'message.media_url is not supported yet; use null')
+  const shared = {}
+  for (const [k, v] of Object.entries(message.variables || {})) shared[k.toLowerCase()] = text(v, 500, `message.variables.${k}`)
+  const unknown = [...new Set([...template.matchAll(/\{(\w+)\}/g)].map((m) => m[1].toLowerCase()))].filter((k) => !FIELDS.includes(k) && !(k in shared))
+  if (unknown.length) throw new ApiError(400, `No value for {${unknown.join('}, {')}}. Add it to message.variables`)
+  // One pass, so a "{name}" inside someone's data is not filled in again
+  return { template, render: (r) => template.replace(/\{(\w+)\}/g, (_, k) => (k.toLowerCase() in shared ? shared[k.toLowerCase()] : r[k.toLowerCase()] || '')) }
+}
+
+function readRecipients(db, list, render) {
+  if (!Array.isArray(list) || !list.length) throw new ApiError(400, 'recipients must be a non-empty list')
+  if (list.length > MAX_RECIPIENTS) throw new ApiError(400, `At most ${MAX_RECIPIENTS} recipients per launch`)
+  const seen = new Set()
+  const ok = []
+  const skipped = []
+  for (const [i, r] of list.entries()) {
+    if (!r || typeof r !== 'object') throw new ApiError(400, `recipients[${i}] must be an object`)
+    const phone = normalizePhone(text(r.phone, 40, `recipients[${i}].phone`))
+    const reason = phone.length < 8 || phone.length > 15 ? 'invalid_phone' : seen.has(phone) ? 'duplicate' : isUnsubscribed(db, phone) ? 'unsubscribed' : null
+    if (reason) { skipped.push({ index: i, reason }); continue }
+    seen.add(phone)
+    const person = { phone }
+    for (const f of ['name', 'company', 'city', 'custom']) person[f] = text(r[f], 300, `recipients[${i}].${f}`)
+    ok.push({ phone, name: person.name, text: render(person) })
+  }
+  return { ok, skipped }
+}
+
+const byReference = (db, reference) => db.prepare('SELECT * FROM campaigns WHERE external_ref = ?').get(String(reference))
+
+function describe(db, c) {
+  const counts = {}
+  for (const r of db.prepare('SELECT status, COUNT(*) n FROM messages WHERE campaign_id = ? GROUP BY status').all(c.id)) counts[r.status] = r.n
+  const device = db.prepare('SELECT id, name FROM devices WHERE id = ?').get(c.device_id)
+  return {
+    campaign_id: c.id, reference: c.external_ref, status: c.status, approved: !!c.approved_at, pause_reason: c.pause_reason || null,
+    recipients_created: c.total_contacts, messages: counts, replied: c.replied_count || 0,
+    device: device ? { id: device.id, name: device.name, status: getDeviceStatus(device.id) } : null,
+  }
+}
+
+function find(db, req) {
+  const c = byReference(db, req.params.reference)
+  if (!c) throw new ApiError(404, 'No campaign with this reference')
+  return c
+}
+
+router.post('/launch', inProject((req, res, { db, userId }) => {
+  const b = req.body
+  const reference = text(b.reference, 120, 'reference')
+  if (!/^[\w.:-]+$/.test(reference)) throw new ApiError(400, 'reference is required (letters, numbers and . _ : - only)')
+  const existing = byReference(db, reference)
+  if (existing) return res.json({ ...describe(db, existing), duplicate: true })
+  if (b.auto_start) throw new ApiError(400, 'auto_start must be false: approve and start the draft instead')
+
+  const device = pickDevice(db, b.device)
+  const { template, render } = readMessage(b.message)
+  let schedule
+  try { schedule = parseSchedule(b.schedule) } catch (e) { throw new ApiError(400, e.message) }
+  const { ok, skipped } = readRecipients(db, b.recipients, render)
+  if (!ok.length) throw new ApiError(400, 'No recipient can be messaged', { skipped })
+
+  db.exec('BEGIN')
+  try {
+    const id = Number(db.prepare(`INSERT INTO campaigns (name, device_id, total_contacts, created_by, external_ref, template_text, schedule_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(reference, device.id, ok.length, userId, reference, template, schedule ? JSON.stringify(schedule) : null).lastInsertRowid)
+    const add = db.prepare("INSERT INTO messages (campaign_id, device_id, phone_number, contact_name, message_text, status, campaign_type) VALUES (?, ?, ?, ?, ?, 'pending', 'MARKETING')")
+    for (const r of ok) add.run(id, device.id, r.phone, r.name || null, r.text)
+    db.exec('COMMIT')
+  } catch (e) {
+    db.exec('ROLLBACK')
+    throw e
+  }
+  res.status(201).json({ ...describe(db, byReference(db, reference)), skipped })
+}))
+
+router.get('/devices', inProject((req, res, { db }) => {
+  res.json({ devices: db.prepare('SELECT id, name, phone_number FROM devices').all().map((d) => ({ id: d.id, name: d.name, phone: d.phone_number, status: getDeviceStatus(d.id) })) })
+}))
+
+router.get('/campaigns/:reference', inProject((req, res, { db }) => res.json(describe(db, find(db, req)))))
+
+router.get('/campaigns/:reference/samples', inProject((req, res, { db }) => {
+  const c = find(db, req)
+  res.json({ reference: c.external_ref, samples: db.prepare('SELECT phone_number AS phone, contact_name, message_text AS text FROM messages WHERE campaign_id = ? ORDER BY id LIMIT 5').all(c.id) })
+}))
+
+router.post('/campaigns/:reference/approve', inProject((req, res, { db }) => {
+  const c = find(db, req)
+  if (c.status !== 'draft') throw new ApiError(409, `This campaign is already ${c.status}`)
+  db.prepare('UPDATE campaigns SET approved_at = COALESCE(approved_at, CURRENT_TIMESTAMP) WHERE id = ?').run(c.id)
+  res.json(describe(db, byReference(db, c.external_ref)))
+}))
+
+router.post('/campaigns/:reference/start', inProject((req, res, { db }) => {
+  const c = find(db, req)
+  if (c.status !== 'draft') throw new ApiError(409, `This campaign is already ${c.status}`)
+  if (!c.approved_at) throw new ApiError(409, 'Approve this campaign first')
+  if (getDeviceStatus(c.device_id) !== 'connected') throw new ApiError(409, 'The phone is not connected')
+  runCampaign(c.id).catch(console.error)
+  res.json(describe(db, byReference(db, c.external_ref)))
+}))
+
+router.post('/campaigns/:reference/cancel', inProject((req, res, { db }) => {
+  const c = find(db, req)
+  if (['completed', 'cancelled'].includes(c.status)) throw new ApiError(409, `This campaign is already ${c.status}`)
+  cancelCampaign(c.id)
+  res.json(describe(db, byReference(db, c.external_ref)))
+}))
+
+router.use((req, res) => res.status(404).json({ error: 'Not found' }))
+
+module.exports = router

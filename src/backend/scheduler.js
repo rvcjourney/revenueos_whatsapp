@@ -2,7 +2,7 @@ const cron = require('node-cron')
 const { getDb, getMainDb } = require('./database')
 const {
   MAX_CONSECUTIVE_FAILURES, loadPacing, nextDelayMs, nextBreakMs, nextBreakAfter,
-  isWithinHours, nextOpening, dailyLimitResumeAt,
+  isWithinHours, nextOpening, dailyLimitResumeAt, withSchedule, scheduleResumeAt, campaignLimitResumeAt,
 } = require('./pacing')
 const { normalizePhone, isUnsubscribed } = require('./phone')
 const { isMultiUser, runInWorkspace, scopedKey } = require('./workspace')
@@ -96,7 +96,10 @@ async function _executeCampaign(campaignId) {
   if (['completed', 'cancelled'].includes(campaign.status)) return
   if (activeCampaigns.has(scopedKey(campaignId))) return
 
-  const template = db.prepare('SELECT * FROM templates WHERE id = ?').get(campaign.template_id)
+  // API campaigns carry their own finished text per message
+  const isApi = !!campaign.external_ref
+  const schedule = campaign.schedule_json ? JSON.parse(campaign.schedule_json) : null
+  const template = isApi ? {} : db.prepare('SELECT * FROM templates WHERE id = ?').get(campaign.template_id)
   if (!template) {
     db.prepare('UPDATE campaigns SET status = ? WHERE id = ?').run('cancelled', campaignId)
     return
@@ -123,7 +126,7 @@ async function _executeCampaign(campaignId) {
   for (let i = 0; i < pendingMsgs.length; i++) {
     const msg = pendingMsgs[i]
     const isLast = i === pendingMsgs.length - 1
-    const pace = loadPacing(db) // re-read so changes in Settings apply right away
+    const pace = withSchedule(loadPacing(db), schedule) // re-read so changes in Settings apply right away
     const ctrl = activeCampaigns.get(scopedKey(campaignId))
 
     // Cancelled?
@@ -144,6 +147,10 @@ async function _executeCampaign(campaignId) {
     if (activeCampaigns.get(scopedKey(campaignId))?.cancelled) break
 
     if (!isWithinHours(pace)) return autoPause(campaignId, 'hours', nextOpening(pace))
+    const scheduleAt = scheduleResumeAt(schedule)
+    if (scheduleAt) return autoPause(campaignId, 'hours', scheduleAt)
+    const campaignLimitAt = campaignLimitResumeAt(db, campaignId, schedule)
+    if (campaignLimitAt) return autoPause(campaignId, 'daily_limit', campaignLimitAt)
     if (deviceId) {
       const resumeAt = dailyLimitResumeAt(db, deviceId, pace)
       if (resumeAt) return autoPause(campaignId, 'daily_limit', resumeAt)
@@ -177,7 +184,7 @@ async function _executeCampaign(campaignId) {
     }
 
     const jid = `${phoneClean}@s.whatsapp.net`
-    const text = processVariables(template.message_text, msg)
+    const text = isApi ? msg.message_text : processVariables(template.message_text, msg)
     const buttons = (() => {
       try { return template.buttons_json ? JSON.parse(template.buttons_json) : null } catch { return null }
     })()

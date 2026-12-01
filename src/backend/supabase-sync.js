@@ -58,14 +58,14 @@ const TABLES = {
   campaigns: {
     remote: 'whatsapp_campaigns', key: 'id',
     row: (c) => ({
-      name: str(c.name), template_local_id: str(c.template_id), device_local_id: str(c.device_id), status: str(c.status),
+      reference: str(c.external_ref), name: str(c.name), template_local_id: str(c.template_id), device_local_id: str(c.device_id), status: str(c.status),
       pause_reason: str(c.pause_reason), total_contacts: c.total_contacts, sent_count: c.sent_count, failed_count: c.failed_count,
       replied_count: c.replied_count, scheduled_at: time(c.scheduled_at), created_at: time(c.created_at),
     }),
   },
   messages: {
     remote: 'whatsapp_messages', key: 'id',
-    select: `SELECT m.*, c.name AS contact_name, t.name AS template, t.message_text AS template_text,
+    select: `SELECT m.*, COALESCE(m.contact_name, c.name) AS contact_name, COALESCE(t.name, k.template_text) AS template, t.message_text AS template_text,
       (SELECT r.message_text FROM received_messages r
        WHERE r.from_number = m.phone_number AND m.sent_at IS NOT NULL AND r.received_at >= m.sent_at
          AND NOT EXISTS (SELECT 1 FROM messages n WHERE n.phone_number = m.phone_number AND n.id > m.id

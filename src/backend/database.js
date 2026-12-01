@@ -246,6 +246,12 @@ function initializeSchema(db, { seedAdmin }) {
   if (!campaignCols.has('pause_reason'))   db.exec('ALTER TABLE campaigns ADD COLUMN pause_reason TEXT')
   if (!campaignCols.has('limit_resume_at')) db.exec('ALTER TABLE campaigns ADD COLUMN limit_resume_at DATETIME')
 
+  // Campaigns created through the RevenueOS API
+  if (!campaignCols.has('external_ref'))   db.exec('ALTER TABLE campaigns ADD COLUMN external_ref TEXT')
+  if (!campaignCols.has('template_text'))  db.exec('ALTER TABLE campaigns ADD COLUMN template_text TEXT')
+  if (!campaignCols.has('schedule_json'))  db.exec('ALTER TABLE campaigns ADD COLUMN schedule_json TEXT')
+  if (!campaignCols.has('approved_at'))    db.exec('ALTER TABLE campaigns ADD COLUMN approved_at DATETIME')
+
   const contactCols = cols('contacts')
   if (!contactCols.has('client_id'))       db.exec('ALTER TABLE contacts ADD COLUMN client_id INTEGER')
   if (!contactCols.has('created_by'))      db.exec('ALTER TABLE contacts ADD COLUMN created_by INTEGER')
@@ -260,6 +266,7 @@ function initializeSchema(db, { seedAdmin }) {
   if (!msgCols.has('delivery_status'))  db.exec("ALTER TABLE messages ADD COLUMN delivery_status TEXT DEFAULT 'sent'")
   if (!msgCols.has('delivered_at'))     db.exec('ALTER TABLE messages ADD COLUMN delivered_at DATETIME')
   if (!msgCols.has('read_at'))          db.exec('ALTER TABLE messages ADD COLUMN read_at DATETIME')
+  if (!msgCols.has('contact_name'))     db.exec('ALTER TABLE messages ADD COLUMN contact_name TEXT')
   if (!msgCols.has('campaign_type'))    db.exec("ALTER TABLE messages ADD COLUMN campaign_type TEXT DEFAULT 'MARKETING'")
 
   // New columns for templates table (Meta template management)
@@ -310,6 +317,7 @@ function initializeSchema(db, { seedAdmin }) {
     CREATE INDEX IF NOT EXISTS idx_received_from          ON received_messages(from_number);
     CREATE INDEX IF NOT EXISTS idx_received_campaign      ON received_messages(campaign_id);
     CREATE INDEX IF NOT EXISTS idx_campaigns_status       ON campaigns(status);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_campaigns_external_ref ON campaigns(external_ref) WHERE external_ref IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_campaigns_client       ON campaigns(client_id);
     CREATE INDEX IF NOT EXISTS idx_auth_sessions_user     ON auth_sessions(user_id);
   `)
