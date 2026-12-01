@@ -42,8 +42,12 @@ const inProject = (handler) => (req, res) => {
   try {
     const ref = req.body?.client_reference || req.query.client_reference
     if (typeof ref !== 'string' || !ref) throw new ApiError(400, 'client_reference is required')
-    const email = [...projects()].find(([, r]) => r === ref)?.[0]
-    const user = email && getMainDb().prepare('SELECT id FROM users WHERE is_active = 1 AND email = ?').get(email)
+    // Prefer the account tied to this project (auto-provisioned); fall back to the SUPABASE_PROJECTS env map.
+    let user = getMainDb().prepare('SELECT id FROM users WHERE is_active = 1 AND client_reference = ?').get(ref)
+    if (!user) {
+      const email = [...projects()].find(([, r]) => r === ref)?.[0]
+      user = email && getMainDb().prepare('SELECT id FROM users WHERE is_active = 1 AND email = ?').get(email)
+    }
     if (!user) throw new ApiError(404, 'No account is linked to this client_reference')
     runInWorkspace(user.id, () => handler(req, res, { db: getDb(), userId: user.id }))
   } catch (e) {
@@ -186,6 +190,45 @@ router.post('/campaigns/:reference/cancel', inProject((req, res, { db }) => {
 }))
 
 // ─── Account + device linking (so RevenueOS can acknowledge the account and link a phone in-place) ───
+
+// Ensure the project's account exists, created from the project's own email + password (same model as
+// Email/Calls — nothing to sign up by hand). Idempotent: returns the existing account if there is one,
+// attaches the project to an account that already has this email, else creates a new account.
+router.post('/account', (req, res) => {
+  try {
+    const ref = text(req.body?.client_reference, 120, 'client_reference')
+    if (!ref || !/^[\w.:-]+$/.test(ref)) throw new ApiError(400, 'client_reference is required (letters, numbers and . _ : - only)')
+    const email = String(req.body?.email || '').trim().toLowerCase()
+    const password = String(req.body?.password || '')
+    const main = getMainDb()
+
+    let user = main.prepare('SELECT * FROM users WHERE is_active = 1 AND client_reference = ?').get(ref)
+    if (!user && email) {
+      const existing = main.prepare('SELECT * FROM users WHERE email = ?').get(email)
+      if (existing) {
+        main.prepare('UPDATE users SET client_reference = ?, is_active = 1 WHERE id = ?').run(ref, existing.id)
+        user = main.prepare('SELECT * FROM users WHERE id = ?').get(existing.id)
+      } else {
+        if (password.length < 4) throw new ApiError(400, 'password (min 4 chars) is required to create the account')
+        const { hashPassword } = require('./users')
+        const info = main.prepare('INSERT INTO users (name, email, password_hash, role, is_active, client_reference) VALUES (?, ?, ?, ?, 1, ?)')
+          .run(`RevenueOS ${ref}`, email, hashPassword(password), 'staff', ref)
+        user = main.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid)
+      }
+    }
+    if (!user) throw new ApiError(400, 'No account yet — send email and password to create it')
+
+    runInWorkspace(user.id, () => {
+      const db = getDb()
+      const devices = db.prepare('SELECT id, name, phone_number FROM devices').all()
+        .map((d) => ({ id: d.id, name: d.name, phone: d.phone_number, status: getDeviceStatus(d.id) }))
+      res.json({ exists: true, email: user.email, created_at: user.created_at, devices, connected: devices.some((d) => d.status === 'connected') })
+    })
+  } catch (e) {
+    if (!(e instanceof ApiError)) console.error('[RevenueOS] account ensure:', e)
+    res.status(e instanceof ApiError ? e.status : 500).json({ error: e instanceof ApiError ? e.message : 'Internal error' })
+  }
+})
 
 // Does this project have a WhatsApp account, and is a phone linked? (inProject 404s if there is none.)
 router.get('/account', inProject((req, res, { db, userId }) => {

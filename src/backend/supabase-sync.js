@@ -236,10 +236,10 @@ async function syncUser(pool, userId, ref) {
 
 async function syncAll(pool) {
   const map = projects()
-  if (!map.size) return
-  for (const u of getMainDb().prepare('SELECT id, email FROM users WHERE is_active = 1').all()) {
-    const ref = map.get(u.email.toLowerCase())
-    if (ref) await syncUser(pool, u.id, ref)
+  for (const u of getMainDb().prepare('SELECT id, email, client_reference FROM users WHERE is_active = 1').all()) {
+    // The account's own client_reference (auto-provisioned) wins; fall back to the SUPABASE_PROJECTS env map.
+    const ref = (u.client_reference && String(u.client_reference).trim()) || map.get(String(u.email).toLowerCase())
+    if (ref && PROJECT_KEY.test(ref)) await syncUser(pool, u.id, ref)
   }
 }
 
@@ -284,7 +284,9 @@ function initSync() {
 // For the current user. Error details stay in the server log.
 function syncStatus(user) {
   if (!isEnabled()) return { enabled: false }
-  const ref = projects().get(String(user?.email || '').toLowerCase()) || null
+  const row = user?.userId ? getMainDb().prepare('SELECT client_reference FROM users WHERE id = ?').get(user.userId) : null
+  const ref = (row?.client_reference && String(row.client_reference).trim())
+    || projects().get(String(user?.email || '').toLowerCase()) || null
   let pending = 0
   if (ref) try { pending = getDb().prepare('SELECT COUNT(*) AS n FROM (SELECT DISTINCT tbl, row_id FROM sync_outbox)').get().n } catch {}
   const s = state.get(user?.userId) || {}

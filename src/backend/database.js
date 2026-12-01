@@ -234,6 +234,10 @@ function initializeSchema(db, { seedAdmin }) {
   // Migrate existing tables — add new columns if they don't already exist
   const cols = (table) => new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((r) => r.name))
 
+  // Ties an account to a RevenueOS project, so RevenueOS can auto-provision and address it by client_reference.
+  const userCols = cols('users')
+  if (!userCols.has('client_reference')) db.exec('ALTER TABLE users ADD COLUMN client_reference TEXT')
+
   const deviceCols = cols('devices')
   if (!deviceCols.has('created_by'))       db.exec('ALTER TABLE devices ADD COLUMN created_by INTEGER')
   if (!deviceCols.has('daily_limit'))      db.exec('ALTER TABLE devices ADD COLUMN daily_limit INTEGER DEFAULT 0')
