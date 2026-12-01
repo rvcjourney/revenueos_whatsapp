@@ -14,7 +14,7 @@ const { parseSchedule } = require('../pacing')
 const { isMultiUser, runInWorkspace } = require('../workspace')
 const { projects } = require('../supabase-sync')
 const { runCampaign, cancelCampaign } = require('../scheduler')
-const { getDeviceStatus, connectDevice, getQRCode, disconnectDevice } = require('../whatsapp')
+const { getDeviceStatus, connectDevice, getQRCode, disconnectDevice, sendTextMessage } = require('../whatsapp')
 
 const MAX_RECIPIENTS = 1000
 const MIN_KEY_LENGTH = 32
@@ -257,6 +257,20 @@ router.get('/devices/:id', inProject((req, res, { db }) => {
   const d = db.prepare('SELECT id, name, phone_number FROM devices WHERE id = ?').get(Number(req.params.id))
   if (!d) throw new ApiError(404, 'No such device')
   res.json({ device_id: d.id, name: d.name, phone: d.phone_number, status: getDeviceStatus(d.id), qr: getQRCode(d.id) })
+}))
+
+// Send one test WhatsApp message from a connected device, to check the account end-to-end (like the
+// test email / test call). Responds after the send resolves so the UI can show success or the exact error.
+router.post('/devices/:id/test', inProject((req, res, { db }) => {
+  const d = db.prepare('SELECT id FROM devices WHERE id = ?').get(Number(req.params.id))
+  if (!d) throw new ApiError(404, 'No such device')
+  if (getDeviceStatus(d.id) !== 'connected') throw new ApiError(409, 'The phone is not connected')
+  const phone = normalizePhone(text(req.body?.phone, 40, 'phone'))
+  if (phone.length < 8 || phone.length > 15) throw new ApiError(400, 'A valid phone number (country code, no +) is required')
+  const message = text(req.body?.message, 1000, 'message') || 'Test message from RevenueOS ✅'
+  sendTextMessage(d.id, `${phone}@s.whatsapp.net`, message)
+    .then(() => res.json({ ok: true, phone }))
+    .catch((e) => res.status(502).json({ error: `Send failed: ${e?.message || 'unknown error'}` }))
 }))
 
 // Re-scan the QR for an existing device (e.g. it dropped off).

@@ -58,20 +58,33 @@ function getSessionsDir(deviceId) {
   return dir
 }
 
+// WhatsApp refuses outdated web versions (error 405, and no QR code), and the version listed by
+// Baileys can be months old, so ask WhatsApp itself first.
+let lastGoodVersion = null
+async function getWaVersion() {
+  const { fetchLatestWaWebVersion, fetchLatestBaileysVersion } = await getBaileys()
+  try {
+    const r = await fetchLatestWaWebVersion({ timeout: 10000 })
+    if (r.isLatest) return (lastGoodVersion = r.version)
+  } catch {}
+  if (lastGoodVersion) return lastGoodVersion
+  console.warn('[WhatsApp] Could not read the current WhatsApp Web version, linking may fail')
+  return (await fetchLatestBaileysVersion()).version
+}
+
 // Connect (or reconnect) a device by ID
 async function connectDevice(deviceId) {
   const {
     default: makeWASocket,
     DisconnectReason,
     useMultiFileAuthState,
-    fetchLatestBaileysVersion,
   } = await getBaileys()
   const { Boom } = await getBoom()
   const pino = require('pino')
 
   const sessionsDir = getSessionsDir(deviceId)
   const { state, saveCreds } = await useMultiFileAuthState(sessionsDir)
-  const { version } = await fetchLatestBaileysVersion()
+  const version = await getWaVersion()
 
   const socket = makeWASocket({
     version,
@@ -103,6 +116,7 @@ async function connectDevice(deviceId) {
       const err = lastDisconnect?.error
       const code = err instanceof Boom ? err.output.statusCode : 0
       const shouldReconnect = code !== DisconnectReason.loggedOut
+      console.warn(`[WhatsApp] Device ${deviceId} closed: ${code || ''} ${err?.message || ''}`)
 
       const sess = sessions.get(deviceKey(deviceId))
       if (sess) sess.status = 'disconnected'
