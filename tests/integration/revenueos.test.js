@@ -1,5 +1,5 @@
 /**
- * RevenueOS API, campaign schedules and limited signup.
+ * RevenueOS API and campaign schedules.
  */
 const os     = require('os')
 const path   = require('path')
@@ -12,7 +12,6 @@ process.env.USER_DATA_PATH = TEST_DIR
 process.env.SKIP_ACTIVATION = '1'
 process.env.REVENUEOS_KEY = 'k'.repeat(40)
 process.env.SUPABASE_PROJECTS = 'one@test.com=proj-1,two@test.com=proj-2'
-process.env.SIGNUP_EMAILS = 'one@test.com, Two@test.com'
 
 let mockStatus = 'connected'
 const mockSent = []
@@ -46,19 +45,15 @@ const C1 = { client_reference: 'proj-1' }
 let db, token
 
 afterAll(() => {
-  for (const k of ['SKIP_ACTIVATION', 'REVENUEOS_KEY', 'SUPABASE_PROJECTS', 'SIGNUP_EMAILS']) delete process.env[k]
+  for (const k of ['SKIP_ACTIVATION', 'REVENUEOS_KEY', 'SUPABASE_PROJECTS']) delete process.env[k]
   try { fs.rmSync(TEST_DIR, { recursive: true, force: true }) } catch {}
 })
 
-test('signup is limited to the listed emails', async () => {
+beforeAll(async () => {
   const signup = (email) => request(app).post('/api/auth/signup').send({ email, password: 'password1' })
-  expect((await signup('stranger@test.com')).status).toBe(403)
-  const r = await signup('ONE@test.com')
-  expect(r.status).toBe(201)
+  const r = await signup('one@test.com')
+  await signup('two@test.com')
   token = r.body.token
-  expect((await request(app).get('/api/auth/status')).body.signupEnabled).toBe(true)
-  expect((await signup('two@test.com')).status).toBe(201)
-  expect((await request(app).get('/api/auth/status')).body.signupEnabled).toBe(false)
   db = openWorkspaceDb(r.body.user.id)
 })
 

@@ -267,7 +267,6 @@ Accounts not listed in `SUPABASE_PROJECTS` are not copied. The status is shown i
 
 | Setting | What it does |
 |---|---|
-| `SIGNUP_EMAILS` | Comma-separated emails that may create an account. Not set: anyone can |
 | `REVENUEOS_KEY` | Secret for the RevenueOS API, at least 32 characters (`openssl rand -hex 32`) |
 | `SUPABASE_PROJECTS` | `account@email.com=project-key`; also tells the API which account a `client_reference` is |
 
