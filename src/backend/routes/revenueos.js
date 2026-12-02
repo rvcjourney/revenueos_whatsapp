@@ -102,7 +102,9 @@ function readRecipients(db, list, render) {
     seen.add(phone)
     const person = { phone }
     for (const f of ['name', 'company', 'city', 'custom']) person[f] = text(r[f], 300, `recipients[${i}].${f}`)
-    ok.push({ phone, name: person.name, text: render(person) })
+    // A per-recipient `message` (the Brain's personalized text) is sent as-is; otherwise fall back to the template.
+    const own = typeof r.message === 'string' && r.message.trim() ? text(r.message, 4000, `recipients[${i}].message`) : ''
+    ok.push({ phone, name: person.name, text: own || render(person) })
   }
   return { ok, skipped }
 }
