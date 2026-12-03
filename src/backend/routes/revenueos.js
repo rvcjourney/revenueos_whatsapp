@@ -149,6 +149,10 @@ router.post('/launch', inProject((req, res, { db, userId }) => {
       VALUES (?, ?, ?, ?, ?, ?, ?)`).run(reference, device.id, ok.length, userId, reference, template, schedule ? JSON.stringify(schedule) : null).lastInsertRowid)
     const add = db.prepare("INSERT INTO messages (campaign_id, device_id, phone_number, contact_name, message_text, status, campaign_type) VALUES (?, ?, ?, ?, ?, 'pending', 'MARKETING')")
     for (const r of ok) add.run(id, device.id, r.phone, r.name || null, r.text)
+    // Supersede this account's earlier RevenueOS drafts: a new campaign makes old, unapproved drafts stale,
+    // so nobody can accidentally start them and they stop cluttering the dashboard. Only RevenueOS drafts
+    // (external_ref set) are touched, and never the new one — a started campaign is not a draft either.
+    db.prepare("UPDATE campaigns SET status = 'cancelled' WHERE status = 'draft' AND external_ref IS NOT NULL AND id != ?").run(id)
     db.exec('COMMIT')
   } catch (e) {
     db.exec('ROLLBACK')
