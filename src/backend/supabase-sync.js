@@ -296,4 +296,4 @@ function syncStatus(user) {
   }
 }
 
-module.exports = { initSync, syncStatus, prepare, syncBatch, syncUser, createPool, projects, deliveryStatus, time, TABLES }
+module.exports = { PROJECT_KEY, initSync, syncStatus, prepare, syncBatch, syncUser, createPool, projects, deliveryStatus, time, TABLES }

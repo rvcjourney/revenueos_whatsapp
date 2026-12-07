@@ -2,7 +2,7 @@ const express = require('express')
 const router = express.Router()
 const { getDb } = require('../database')
 const {
-  connectDevice,
+  keepConnecting,
   disconnectDevice,
   getDeviceStatus,
   getQRCode,
@@ -63,7 +63,7 @@ router.post('/', async (req, res) => {
   const result = db.prepare("INSERT INTO devices (name, status, created_by) VALUES (?, 'disconnected', ?)").run(name.trim(), req.user.userId)
   const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(result.lastInsertRowid)
 
-  connectDevice(device.id).catch((e) => console.error('Connect error:', e.message))
+  keepConnecting(device.id)
   res.json({ ...device, currentStatus: 'connecting', qr: null })
 })
 
@@ -105,7 +105,7 @@ router.post('/:id/reconnect', async (req, res) => {
   if (!canAccess(device, req)) return res.status(403).json({ error: 'Access denied' })
 
   try { await disconnectDevice(id) } catch {}
-  connectDevice(id).catch((e) => console.error('Reconnect error:', e.message))
+  keepConnecting(id)
   res.json({ success: true, status: 'connecting' })
 })
 

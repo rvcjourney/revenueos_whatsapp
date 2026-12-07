@@ -12,9 +12,11 @@ const { getDb, getMainDb } = require('../database')
 const { normalizePhone, isUnsubscribed } = require('../phone')
 const { parseSchedule } = require('../pacing')
 const { isMultiUser, runInWorkspace } = require('../workspace')
-const { projects } = require('../supabase-sync')
+const { projects, PROJECT_KEY } = require('../supabase-sync')
+const { hashPassword, verifyPassword } = require('./users')
+const { recordSent } = require('../pacing')
 const { runCampaign, cancelCampaign, assignDevice } = require('../scheduler')
-const { getDeviceStatus, connectDevice, getQRCode, disconnectDevice, sendTextMessage } = require('../whatsapp')
+const { getDeviceStatus, keepConnecting, getQRCode, disconnectDevice, sendTextMessage } = require('../whatsapp')
 
 const MAX_RECIPIENTS = 1000
 const MIN_KEY_LENGTH = 32
@@ -198,31 +200,35 @@ router.post('/campaigns/:reference/cancel', inProject((req, res, { db }) => {
 // ─── Account + device linking (so RevenueOS can acknowledge the account and link a phone in-place) ───
 
 // Ensure the project's account exists, created from the project's own email + password (same model as
-// Email/Calls — nothing to sign up by hand). Idempotent: returns the existing account if there is one,
-// attaches the project to an account that already has this email, else creates a new account.
+// Email/Calls — nothing to sign up by hand). Idempotent: returns the project's account if there is one.
+// An existing account is attached only with its own password, and never taken from another project.
 router.post('/account', (req, res) => {
   try {
     const ref = text(req.body?.client_reference, 120, 'client_reference')
-    if (!ref || !/^[\w.:-]+$/.test(ref)) throw new ApiError(400, 'client_reference is required (letters, numbers and . _ : - only)')
-    const email = String(req.body?.email || '').trim().toLowerCase()
+    if (!PROJECT_KEY.test(ref)) throw new ApiError(400, 'client_reference is required (letters, numbers, _ and - only)')
+    const email = text(req.body?.email, 254, 'email').toLowerCase()
     const password = String(req.body?.password || '')
     const main = getMainDb()
 
     let user = main.prepare('SELECT * FROM users WHERE is_active = 1 AND client_reference = ?').get(ref)
-    if (!user && email) {
+    if (!user) {
+      if (!email) throw new ApiError(400, 'No account yet: send email and password to create it')
       const existing = main.prepare('SELECT * FROM users WHERE email = ?').get(email)
       if (existing) {
-        main.prepare('UPDATE users SET client_reference = ?, is_active = 1 WHERE id = ?').run(ref, existing.id)
+        if (!existing.is_active || !verifyPassword(password, existing.password_hash))
+          throw new ApiError(403, 'An account with this email already exists, and this password does not open it')
+        if (existing.client_reference && existing.client_reference !== ref)
+          throw new ApiError(409, 'This account is already linked to another project')
+        main.prepare('UPDATE users SET client_reference = ? WHERE id = ?').run(ref, existing.id)
         user = main.prepare('SELECT * FROM users WHERE id = ?').get(existing.id)
       } else {
-        if (password.length < 4) throw new ApiError(400, 'password (min 4 chars) is required to create the account')
-        const { hashPassword } = require('./users')
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError(400, 'Enter a valid email')
+        if (password.length < 8 || password.length > 200) throw new ApiError(400, 'password must be at least 8 characters')
         const info = main.prepare('INSERT INTO users (name, email, password_hash, role, is_active, client_reference) VALUES (?, ?, ?, ?, 1, ?)')
-          .run(`RevenueOS ${ref}`, email, hashPassword(password), 'staff', ref)
+          .run(email.split('@')[0], email, hashPassword(password), 'user', ref)
         user = main.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid)
       }
     }
-    if (!user) throw new ApiError(400, 'No account yet — send email and password to create it')
 
     runInWorkspace(user.id, () => {
       const db = getDb()
@@ -250,11 +256,18 @@ router.get('/account', inProject((req, res, { db, userId }) => {
   })
 }))
 
-// Create a device and start linking. Poll GET /devices/:id for the QR, then the 'connected' status.
+// Start linking a phone. Poll GET /devices/:id for the QR, then the 'connected' status.
+// A device that never got linked is reused, so trying again doesn't pile up devices.
 router.post('/devices', inProject((req, res, { db, userId }) => {
+  const spare = db.prepare("SELECT id FROM devices WHERE phone_number IS NULL OR phone_number = '' ORDER BY id DESC").all()
+    .find((d) => getDeviceStatus(d.id) !== 'connected')
+  if (spare) {
+    if (getDeviceStatus(spare.id) !== 'connecting') keepConnecting(spare.id)
+    return res.json({ device_id: spare.id, status: 'connecting', reused: true })
+  }
   const name = text(req.body?.name, 60, 'name') || `RevenueOS ${new Date().toISOString().slice(0, 10)}`
   const id = Number(db.prepare("INSERT INTO devices (name, status, created_by) VALUES (?, 'disconnected', ?)").run(name, userId).lastInsertRowid)
-  connectDevice(id).catch((e) => console.error('[RevenueOS] connect:', e.message))
+  keepConnecting(id)
   res.status(201).json({ device_id: id, status: 'connecting' })
 }))
 
@@ -273,17 +286,20 @@ router.post('/devices/:id/test', inProject((req, res, { db }) => {
   if (getDeviceStatus(d.id) !== 'connected') throw new ApiError(409, 'The phone is not connected')
   const phone = normalizePhone(text(req.body?.phone, 40, 'phone'))
   if (phone.length < 8 || phone.length > 15) throw new ApiError(400, 'A valid phone number (country code, no +) is required')
+  if (isUnsubscribed(db, phone)) throw new ApiError(409, 'This number asked not to be messaged (STOP)')
   const message = text(req.body?.message, 1000, 'message') || 'Test message from RevenueOS ✅'
   sendTextMessage(d.id, `${phone}@s.whatsapp.net`, message)
-    .then(() => res.json({ ok: true, phone }))
+    .then(() => { recordSent(db, d.id, phone, message); res.json({ ok: true, phone }) }) // counts toward the daily limit
     .catch((e) => res.status(502).json({ error: `Send failed: ${e?.message || 'unknown error'}` }))
 }))
 
-// Re-scan the QR for an existing device (e.g. it dropped off).
+// Re-scan the QR for an existing device (e.g. it dropped off). A connected phone is left alone:
+// reconnecting logs it out.
 router.post('/devices/:id/reconnect', inProject((req, res, { db }) => {
   const d = db.prepare('SELECT id FROM devices WHERE id = ?').get(Number(req.params.id))
   if (!d) throw new ApiError(404, 'No such device')
-  Promise.resolve(disconnectDevice(d.id)).catch(() => {}).finally(() => connectDevice(d.id).catch((e) => console.error('[RevenueOS] reconnect:', e.message)))
+  if (getDeviceStatus(d.id) === 'connected') throw new ApiError(409, 'This phone is connected; reconnecting would log it out')
+  Promise.resolve(disconnectDevice(d.id)).catch(() => {}).finally(() => keepConnecting(d.id))
   res.json({ device_id: d.id, status: 'connecting' })
 }))
 
