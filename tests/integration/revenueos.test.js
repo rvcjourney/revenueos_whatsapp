@@ -156,3 +156,34 @@ describe('schedule', () => {
     expect(campaignLimitResumeAt(db, id, s).getTime()).toBeGreaterThan(Date.now() + 24 * 3600000)
   })
 })
+
+test("a phone used by an unfinished campaign can't be deleted", async () => {
+  const r = await request(app).delete('/api/devices/1').set('Authorization', `Bearer ${token}`)
+  expect(r.status).toBe(409)
+  expect(r.body.error).toMatch(/unfinished campaign/)
+})
+
+test('a campaign whose phone was removed moves to the connected phone', async () => {
+  await call('post', '/launch', payload({ reference: 'REF-9' }))
+  await call('post', '/campaigns/REF-9/approve', C1)
+  const id = db.prepare("SELECT id FROM campaigns WHERE external_ref = 'REF-9'").get().id
+  db.prepare('UPDATE campaigns SET device_id = NULL WHERE id = ?').run(id)
+  db.prepare('UPDATE messages SET device_id = NULL WHERE campaign_id = ?').run(id)
+  const before = mockSent.length
+  expect((await call('post', '/campaigns/REF-9/start', C1)).status).toBe(200)
+  await new Promise((r) => setTimeout(r, 300))
+  expect(mockSent.length).toBe(before + 1)
+  expect(db.prepare('SELECT device_id FROM campaigns WHERE id = ?').get(id).device_id).toBe(1)
+})
+
+test('without any phone it waits and says why', () => {
+  const { runCampaign } = require('../../src/backend/scheduler')
+  const { runInWorkspace } = require('../../src/backend/workspace')
+  const id = Number(db.prepare("INSERT INTO campaigns (name, status, external_ref) VALUES ('n', 'draft', 'REF-10')").run().lastInsertRowid)
+  mockStatus = 'disconnected'
+  const userId = Number(require('../../src/backend/database').getMainDb().prepare("SELECT id FROM users WHERE email = 'one@test.com'").get().id)
+  return runInWorkspace(userId, () => runCampaign(id)).then(() => {
+    mockStatus = 'connected'
+    expect(db.prepare('SELECT status, pause_reason FROM campaigns WHERE id = ?').get(id)).toEqual({ status: 'paused', pause_reason: 'no_device' })
+  })
+})

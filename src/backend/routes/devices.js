@@ -74,6 +74,11 @@ router.delete('/:id', async (req, res) => {
   const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(id)
   if (!device) return res.status(404).json({ error: 'Not found' })
   if (!canAccess(device, req)) return res.status(403).json({ error: 'Access denied' })
+  // Deleting the phone of an unfinished campaign would leave it waiting for a phone that is gone
+  const busy = db.prepare("SELECT name FROM campaigns WHERE device_id = ? AND status IN ('draft', 'running', 'paused')").all(id)
+  if (busy.length) return res.status(409).json({
+    error: `This phone is used by ${busy.length === 1 ? 'an unfinished campaign' : busy.length + ' unfinished campaigns'} (${busy.slice(0, 3).map((c) => c.name).join(', ')}). Finish or stop ${busy.length === 1 ? 'it' : 'them'} first.`,
+  })
 
   try { await disconnectDevice(id) } catch {}
   try {

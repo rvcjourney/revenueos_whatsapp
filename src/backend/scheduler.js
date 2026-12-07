@@ -55,6 +55,20 @@ function processVariables(text, contact) {
     .replace(/\{custom\}/gi, contact.custom || '')
 }
 
+// The campaign's phone, or null. A RevenueOS campaign whose phone was removed moves to the
+// account's one connected phone; any other campaign keeps the phone the user chose.
+function assignDevice(db, campaign) {
+  if (campaign.device_id && db.prepare('SELECT 1 FROM devices WHERE id = ?').get(campaign.device_id)) return campaign.device_id
+  if (!campaign.external_ref) return null
+  const connected = db.prepare('SELECT id FROM devices').all().filter((d) => getDeviceStatus(d.id) === 'connected')
+  if (connected.length !== 1) return null
+  const id = connected[0].id
+  db.prepare('UPDATE campaigns SET device_id = ? WHERE id = ?').run(id, campaign.id)
+  db.prepare("UPDATE messages SET device_id = ? WHERE campaign_id = ? AND status = 'pending'").run(id, campaign.id)
+  console.log(`[Scheduler] Campaign ${campaign.id} had no phone, now uses device ${id}`)
+  return id
+}
+
 // Public entry point — queues by device so only one campaign runs per device at a time
 async function runCampaign(campaignId) {
   const db = getDb()
@@ -63,7 +77,9 @@ async function runCampaign(campaignId) {
   if (['completed', 'cancelled'].includes(campaign.status)) return
   if (activeCampaigns.has(scopedKey(campaignId))) return
 
-  const deviceId = campaign.device_id
+  const deviceId = assignDevice(db, campaign)
+  // No phone: RevenueOS campaigns look again shortly (one may get linked), others wait for the user
+  if (!deviceId) return autoPause(campaignId, 'no_device', campaign.external_ref ? new Date(Date.now() + 2 * 60 * 1000) : null)
 
   if (deviceRunning.get(scopedKey(deviceId))) {
     // Device busy — add to queue if not already there
@@ -338,6 +354,7 @@ function runDueCampaigns() {
 }
 
 module.exports = {
+  assignDevice,
   runCampaign,
   pauseCampaign,
   resumeCampaign,

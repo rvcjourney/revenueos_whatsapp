@@ -13,7 +13,7 @@ const { normalizePhone, isUnsubscribed } = require('../phone')
 const { parseSchedule } = require('../pacing')
 const { isMultiUser, runInWorkspace } = require('../workspace')
 const { projects } = require('../supabase-sync')
-const { runCampaign, cancelCampaign } = require('../scheduler')
+const { runCampaign, cancelCampaign, assignDevice } = require('../scheduler')
 const { getDeviceStatus, connectDevice, getQRCode, disconnectDevice, sendTextMessage } = require('../whatsapp')
 
 const MAX_RECIPIENTS = 1000
@@ -183,7 +183,7 @@ router.post('/campaigns/:reference/start', inProject((req, res, { db }) => {
   const c = find(db, req)
   if (c.status !== 'draft') throw new ApiError(409, `This campaign is already ${c.status}`)
   if (!c.approved_at) throw new ApiError(409, 'Approve this campaign first')
-  if (getDeviceStatus(c.device_id) !== 'connected') throw new ApiError(409, 'The phone is not connected')
+  if (getDeviceStatus(assignDevice(db, c)) !== 'connected') throw new ApiError(409, 'The phone is not connected')
   runCampaign(c.id).catch(console.error)
   res.json(describe(db, byReference(db, c.external_ref)))
 }))

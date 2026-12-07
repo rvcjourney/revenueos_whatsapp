@@ -37,6 +37,7 @@ const WAIT_REASON = {
   hours:       'Outside sending hours',
   daily_limit: 'Daily limit reached',
   offline:     'Phone offline',
+  no_device:   'No phone. Link one in Devices',
   restart:     'Restarting',
   failures:    'Too many failures. Check your phone, then resume',
 }
