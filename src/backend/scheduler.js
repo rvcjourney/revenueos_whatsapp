@@ -191,20 +191,20 @@ async function _executeCampaign(campaignId) {
 
     const attemptSend = async () => {
       if (buttons?.length) {
-        await sendButtonMessage(deviceId, jid, text, buttons, template.media_path, template.media_type)
+        return sendButtonMessage(deviceId, jid, text, buttons, template.media_path, template.media_type)
       } else if (template.media_path) {
-        await sendMediaMessage(deviceId, jid, template.media_path, text, template.media_type)
-      } else {
-        await sendTextMessage(deviceId, jid, text)
+        return sendMediaMessage(deviceId, jid, template.media_path, text, template.media_type)
       }
+      return sendTextMessage(deviceId, jid, text)
     }
 
     try {
-      await attemptSend()
+      const sent = await attemptSend()
       failuresInARow = 0
+      // The id lets delivery receipts find this message (receipts.js)
       db.prepare(
-        "UPDATE messages SET status = 'sent', sent_at = CURRENT_TIMESTAMP WHERE id = ?"
-      ).run(msg.id)
+        "UPDATE messages SET status = 'sent', sent_at = CURRENT_TIMESTAMP, wa_message_id = ? WHERE id = ?"
+      ).run(sent?.key?.id || null, msg.id)
       db.prepare('UPDATE campaigns SET sent_count = sent_count + 1 WHERE id = ?').run(campaignId)
       broadcastEvent('message_sent', { campaignId, messageId: msg.id, phone: phoneClean, status: 'sent' })
     } catch (err) {
@@ -218,10 +218,10 @@ async function _executeCampaign(campaignId) {
       if (status === 'failed' && pace.autoRetry) {
         await sleep(3000)
         try {
-          await attemptSend()
+          const sent = await attemptSend()
           db.prepare(
-            "UPDATE messages SET status = 'sent', sent_at = CURRENT_TIMESTAMP WHERE id = ?"
-          ).run(msg.id)
+            "UPDATE messages SET status = 'sent', sent_at = CURRENT_TIMESTAMP, wa_message_id = ? WHERE id = ?"
+          ).run(sent?.key?.id || null, msg.id)
           db.prepare('UPDATE campaigns SET sent_count = sent_count + 1 WHERE id = ?').run(campaignId)
           broadcastEvent('message_sent', { campaignId, messageId: msg.id, status: 'sent' })
           failuresInARow = 0

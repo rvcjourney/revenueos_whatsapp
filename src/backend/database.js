@@ -270,6 +270,7 @@ function initializeSchema(db, { seedAdmin }) {
   if (!msgCols.has('delivery_status'))  db.exec("ALTER TABLE messages ADD COLUMN delivery_status TEXT DEFAULT 'sent'")
   if (!msgCols.has('delivered_at'))     db.exec('ALTER TABLE messages ADD COLUMN delivered_at DATETIME')
   if (!msgCols.has('read_at'))          db.exec('ALTER TABLE messages ADD COLUMN read_at DATETIME')
+  if (!msgCols.has('recipient_lid'))    db.exec('ALTER TABLE messages ADD COLUMN recipient_lid TEXT') // receipts.js
   if (!msgCols.has('contact_name'))     db.exec('ALTER TABLE messages ADD COLUMN contact_name TEXT')
   if (!msgCols.has('campaign_type'))    db.exec("ALTER TABLE messages ADD COLUMN campaign_type TEXT DEFAULT 'MARKETING'")
 
@@ -318,6 +319,7 @@ function initializeSchema(db, { seedAdmin }) {
     CREATE INDEX IF NOT EXISTS idx_messages_campaign_id   ON messages(campaign_id);
     CREATE INDEX IF NOT EXISTS idx_messages_status        ON messages(status);
     CREATE INDEX IF NOT EXISTS idx_messages_wa_id         ON messages(wa_message_id);
+    CREATE INDEX IF NOT EXISTS idx_messages_lid           ON messages(recipient_lid);
     CREATE INDEX IF NOT EXISTS idx_received_from          ON received_messages(from_number);
     CREATE INDEX IF NOT EXISTS idx_received_campaign      ON received_messages(campaign_id);
     CREATE INDEX IF NOT EXISTS idx_campaigns_status       ON campaigns(status);

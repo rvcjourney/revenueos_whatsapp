@@ -6,6 +6,7 @@ const { broadcastEvent, addSSEClient } = require('./whatsapp-sse')
 
 const { normalizePhone, senderPhone, optOut, lastCampaignFor } = require('./phone')
 const { OPT_OUT, recordSent } = require('./pacing')
+const { onMessagesUpdate, onReceiptUpdate, phoneForLid } = require('./receipts')
 const { isMultiUser, dataDir, uploadsDir, scopedKey, bindWorkspace } = require('./workspace')
 
 function resolveMediaPath(mediaPath) {
@@ -153,6 +154,14 @@ async function connectDevice(deviceId) {
 
   socket.ev.on('creds.update', saveCreds)
 
+  // Delivered / read ticks on what we sent (matched by message id, so @lid chats work too)
+  socket.ev.on('messages.update', bindWorkspace(async (updates) => {
+    try { onMessagesUpdate(getDb(), updates) } catch (e) { console.error('[Receipts]', e.message) }
+  }))
+  socket.ev.on('message-receipt.update', bindWorkspace(async (receipts) => {
+    try { onReceiptUpdate(getDb(), receipts) } catch (e) { console.error('[Receipts]', e.message) }
+  }))
+
   socket.ev.on('messages.upsert', bindWorkspace(async ({ messages, type }) => {
     if (type !== 'notify') return
     const db = getDb()
@@ -164,8 +173,13 @@ async function connectDevice(deviceId) {
       const isGroup = jid.endsWith('@g.us')
       if (isGroup) continue // skip group messages for now
 
-      const { phone: fromNumber, isPhone } = senderPhone(msg.key)
+      let { phone: fromNumber, isPhone } = senderPhone(msg.key)
       if (!fromNumber) continue
+      // A hidden number (@lid) we messaged before: a receipt told us which number it is
+      if (!isPhone) {
+        const known = phoneForLid(db, fromNumber)
+        if (known) { fromNumber = known; isPhone = true }
+      }
 
       const pushName = msg.pushName || ''
       const messageText =
@@ -182,8 +196,8 @@ async function connectDevice(deviceId) {
         replyCampaignId = isPhone ? lastCampaignFor(db, fromNumber) : null
 
         db.prepare(
-          'INSERT INTO received_messages (device_id, from_number, from_name, message_text, campaign_id) VALUES (?, ?, ?, ?, ?)'
-        ).run(deviceId, fromNumber, pushName, messageText, replyCampaignId)
+          'INSERT INTO received_messages (device_id, from_number, from_name, message_text, campaign_id, wa_message_id) VALUES (?, ?, ?, ?, ?, ?)'
+        ).run(deviceId, fromNumber, pushName, messageText, replyCampaignId, msg.key.id || null)
 
         if (replyCampaignId) {
           db.prepare('UPDATE campaigns SET replied_count = replied_count + 1 WHERE id = ?')

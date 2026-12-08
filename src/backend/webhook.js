@@ -5,6 +5,7 @@
 require('dotenv').config()
 const express = require('express')
 const { getDb, getMainDb } = require('./database')
+const { applyReceipt } = require('./receipts')
 const { isMultiUser, runInWorkspace } = require('./workspace')
 const { optOut, lastCampaignFor } = require('./phone')
 const { markMessageRead } = require('./whatsapp-api')
@@ -172,18 +173,7 @@ async function handleStatusUpdate(status) {
   const deliveryStatus = status.status // sent | delivered | read | failed
   const timestamp      = new Date(parseInt(status.timestamp) * 1000).toISOString()
 
-  // Build update: always set delivery_status; set timestamps only when status arrives
-  // Use COALESCE so earlier timestamps are never overwritten by later events
-  const deliveredAt = (deliveryStatus === 'delivered' || deliveryStatus === 'read') ? timestamp : null
-  const readAt      = deliveryStatus === 'read' ? timestamp : null
-
-  db.prepare(`
-    UPDATE messages
-    SET delivery_status=?,
-        delivered_at=COALESCE(delivered_at, ?),
-        read_at=COALESCE(read_at, ?)
-    WHERE wa_message_id=?
-  `).run(deliveryStatus, deliveredAt, readAt, waMessageId)
+  applyReceipt(db, waMessageId, deliveryStatus, timestamp)
 
   // Update analytics table
   if (deliveryStatus === 'delivered' || deliveryStatus === 'read' || deliveryStatus === 'failed') {
