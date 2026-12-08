@@ -11,6 +11,7 @@ const {
   sendMediaMessage,
   sendButtonMessage,
   getDeviceStatus,
+  checkWhatsAppNumber,
   broadcastEvent,
 } = require('./whatsapp')
 
@@ -228,6 +229,11 @@ async function _executeCampaign(campaignId) {
       let status = 'failed'
       if (errText.includes('not-authorized') || errText.includes('not registered') || errText.includes('Bad Request')) {
         status = 'not_whatsapp'
+      }
+      // WhatsApp answers "bad-request" when the number has no WhatsApp. That says nothing about our
+      // account, so it must not count toward the stop after repeated failures. Ask WhatsApp to be sure.
+      if (status === 'failed' && /bad-request/i.test(errText)) {
+        try { if ((await checkWhatsAppNumber(deviceId, phoneClean)) === false) status = 'not_whatsapp' } catch {}
       }
 
       // Auto-retry once for generic failures

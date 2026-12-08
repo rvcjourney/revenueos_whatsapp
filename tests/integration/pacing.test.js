@@ -154,6 +154,27 @@ describe('campaigns', () => {
     expect([count(id, 'failed'), count(id, 'pending')]).toEqual([5, 5])
   })
 
+  test('numbers without WhatsApp ("bad-request") are skipped, not counted as failures', async () => {
+    const { id } = campaign(8)
+    wa.sendTextMessage.mockImplementation(async (d, jid) => {
+      if (/[0-5]@/.test(jid)) throw new Error('bad-request')
+      return {}
+    })
+    wa.checkWhatsAppNumber.mockResolvedValue(false)
+    await finish(runCampaign(id))
+    expect(get(id).status).toBe('completed')
+    expect(count(id, 'failed')).toBe(0)
+    expect(count(id, 'not_whatsapp') + count(id, 'sent')).toBe(8)
+  })
+
+  test('"bad-request" for a number that is on WhatsApp still counts as a failure', async () => {
+    const { id } = campaign(6)
+    wa.sendTextMessage.mockRejectedValue(new Error('bad-request'))
+    wa.checkWhatsAppNumber.mockResolvedValue(true)
+    await finish(runCampaign(id))
+    expect(get(id)).toMatchObject({ status: 'paused', pause_reason: 'failures' })
+  })
+
   test('retry that succeeds counts as sent', async () => {
     set({ auto_retry: 1 })
     const { id } = campaign(1)
