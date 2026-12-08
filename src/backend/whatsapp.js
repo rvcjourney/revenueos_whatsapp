@@ -73,6 +73,39 @@ async function getWaVersion() {
   return (await fetchLatestBaileysVersion()).version
 }
 
+// Reconnecting never gives up while the device exists: waits grow from 5 seconds to 5 minutes
+const retries = new Map() // deviceKey -> { tries, timer }
+const retryDelay = (tries) => Math.min(5000 * 2 ** tries, 5 * 60 * 1000)
+
+function stopRetry(deviceId) {
+  clearTimeout(retries.get(deviceKey(deviceId))?.timer)
+  retries.delete(deviceKey(deviceId))
+}
+
+function retryLater(deviceId) {
+  const key = deviceKey(deviceId)
+  const r = retries.get(key) || { tries: 0 }
+  clearTimeout(r.timer)
+  r.timer = setTimeout(() => {
+    let exists = false
+    try { exists = !!getDb().prepare('SELECT 1 FROM devices WHERE id = ?').get(deviceId) } catch {}
+    if (!exists) return retries.delete(key) // deleted meanwhile
+    connectDevice(deviceId).catch((e) => {
+      console.error(`[WhatsApp] Device ${deviceId} could not reconnect: ${e.message}`)
+      retryLater(deviceId)
+    })
+  }, retryDelay(r.tries++))
+  retries.set(key, r)
+}
+
+// Connect, and keep trying if that fails
+function keepConnecting(deviceId) {
+  return connectDevice(deviceId).catch((e) => {
+    console.error(`[WhatsApp] Device ${deviceId} could not connect: ${e.message}`)
+    retryLater(deviceId)
+  })
+}
+
 // Connect (or reconnect) a device by ID
 async function connectDevice(deviceId) {
   const {
@@ -131,13 +164,16 @@ async function connectDevice(deviceId) {
       if (shouldReconnect) {
         // Device was deleted or replaced by a newer connection — let this one die
         if (sess?.socket !== socket) return
-        setTimeout(() => connectDevice(deviceId).catch(console.error), 5000)
+        retryLater(deviceId)
       } else {
+        stopRetry(deviceId)
         sessions.delete(deviceKey(deviceId))
         // Remove session files on logout
         try { fs.rmSync(sessionsDir, { recursive: true, force: true }) } catch {}
       }
     } else if (connection === 'open') {
+      if (retries.has(deviceKey(deviceId))) console.log(`[WhatsApp] Device ${deviceId} reconnected`)
+      stopRetry(deviceId)
       qrCodes.delete(deviceKey(deviceId))
       const sess = sessions.get(deviceKey(deviceId))
       if (sess) sess.status = 'connected'
@@ -281,6 +317,7 @@ async function connectDevice(deviceId) {
 }
 
 async function disconnectDevice(deviceId) {
+  stopRetry(deviceId)
   const sess = sessions.get(deviceKey(deviceId))
   if (sess?.socket) {
     try {
@@ -508,6 +545,8 @@ async function sendButtonMessage(deviceId, jid, text, buttons, mediaPath, mediaT
 
 module.exports = {
   connectDevice,
+  keepConnecting,
+  retryDelay,
   disconnectDevice,
   sendTextMessage,
   sendMediaMessage,

@@ -17,7 +17,7 @@ let mockStatus = 'connected'
 const mockSent = []
 jest.mock('../../src/backend/whatsapp', () => ({
   connectDevice: jest.fn().mockResolvedValue({}), addSSEClient: jest.fn(() => () => {}), broadcastEvent: jest.fn(),
-  getDeviceStatus: () => mockStatus, sendTextMessage: async (d, jid, t) => { mockSent.push([jid, t]) },
+  getDeviceStatus: () => mockStatus, keepConnecting: jest.fn(), getQRCode: () => null, disconnectDevice: jest.fn(), sendTextMessage: async (d, jid, t) => { mockSent.push([jid, t]) },
   sendMediaMessage: jest.fn(), sendButtonMessage: jest.fn(), sessions: new Map(),
 }))
 jest.mock('nodemailer', () => ({ createTransport: jest.fn(() => ({ sendMail: jest.fn() })) }))
@@ -154,5 +154,81 @@ describe('schedule', () => {
     expect(campaignLimitResumeAt(db, id, s)).toBe(null)
     add()
     expect(campaignLimitResumeAt(db, id, s).getTime()).toBeGreaterThan(Date.now() + 24 * 3600000)
+  })
+})
+
+test("a phone used by an unfinished campaign can't be deleted", async () => {
+  const r = await request(app).delete('/api/devices/1').set('Authorization', `Bearer ${token}`)
+  expect(r.status).toBe(409)
+  expect(r.body.error).toMatch(/unfinished campaign/)
+})
+
+test('a campaign whose phone was removed moves to the connected phone', async () => {
+  await call('post', '/launch', payload({ reference: 'REF-9' }))
+  await call('post', '/campaigns/REF-9/approve', C1)
+  const id = db.prepare("SELECT id FROM campaigns WHERE external_ref = 'REF-9'").get().id
+  db.prepare('UPDATE campaigns SET device_id = NULL WHERE id = ?').run(id)
+  db.prepare('UPDATE messages SET device_id = NULL WHERE campaign_id = ?').run(id)
+  const before = mockSent.length
+  expect((await call('post', '/campaigns/REF-9/start', C1)).status).toBe(200)
+  await new Promise((r) => setTimeout(r, 300))
+  expect(mockSent.length).toBe(before + 1)
+  expect(db.prepare('SELECT device_id FROM campaigns WHERE id = ?').get(id).device_id).toBe(1)
+})
+
+test('without any phone it waits and says why', () => {
+  const { runCampaign } = require('../../src/backend/scheduler')
+  const { runInWorkspace } = require('../../src/backend/workspace')
+  const id = Number(db.prepare("INSERT INTO campaigns (name, status, external_ref) VALUES ('n', 'draft', 'REF-10')").run().lastInsertRowid)
+  mockStatus = 'disconnected'
+  const userId = Number(require('../../src/backend/database').getMainDb().prepare("SELECT id FROM users WHERE email = 'one@test.com'").get().id)
+  return runInWorkspace(userId, () => runCampaign(id)).then(() => {
+    mockStatus = 'connected'
+    expect(db.prepare('SELECT status, pause_reason FROM campaigns WHERE id = ?').get(id)).toEqual({ status: 'paused', pause_reason: 'no_device' })
+  })
+})
+
+describe('account', () => {
+  const ensure = (body) => call('post', '/account', body)
+
+  test('creates a new account once', async () => {
+    expect((await ensure({ client_reference: 'bad.ref', email: 'n@test.com', password: 'password1' })).status).toBe(400)
+    expect((await ensure({ client_reference: 'new-1', email: 'n@test.com', password: 'short' })).status).toBe(400)
+    expect((await ensure({ client_reference: 'new-1', email: 'not-an-email', password: 'password1' })).status).toBe(400)
+    const r = await ensure({ client_reference: 'new-1', email: 'N@test.com', password: 'password1' })
+    expect(r.body).toMatchObject({ exists: true, email: 'n@test.com' })
+    expect((await ensure({ client_reference: 'new-1' })).body.email).toBe('n@test.com')
+    expect((await request(app).post('/api/auth').send({ email: 'n@test.com', password: 'password1' })).status).toBe(200)
+  })
+
+  test("someone else's account is not taken without its password", async () => {
+    expect((await ensure({ client_reference: 'take', email: 'two@test.com', password: 'wrong-one' })).status).toBe(403)
+    expect((await ensure({ client_reference: 'take', email: 'two@test.com', password: 'password1' })).status).toBe(200)
+    expect((await ensure({ client_reference: 'take-2', email: 'two@test.com', password: 'password1' })).status).toBe(409)
+  })
+})
+
+describe('linking a phone', () => {
+  test('trying again reuses the unlinked device', async () => {
+    db.exec("UPDATE devices SET phone_number = '911111111111'")
+    mockStatus = 'disconnected'
+    const a = await call('post', '/devices', C1)
+    const b = await call('post', '/devices', C1)
+    mockStatus = 'connected'
+    expect(a.status).toBe(201)
+    expect(b.body).toMatchObject({ device_id: a.body.device_id, reused: true })
+  })
+
+  test('a connected phone is not logged out by reconnect', async () => {
+    expect((await call('post', '/devices/1/reconnect', C1)).status).toBe(409)
+  })
+
+  test('a test message respects STOP and counts toward the limit', async () => {
+    db.exec("INSERT OR IGNORE INTO opt_outs (phone_number) VALUES ('917777777777')")
+    expect((await call('post', '/devices/1/test', { ...C1, phone: '917777777777' })).status).toBe(409)
+    const n = () => db.prepare("SELECT COUNT(*) n FROM messages WHERE device_id = 1 AND campaign_id IS NULL AND status = 'sent'").get().n
+    const before = n()
+    expect((await call('post', '/devices/1/test', { ...C1, phone: '918888888888' })).status).toBe(200)
+    expect(n()).toBe(before + 1)
   })
 })

@@ -8,7 +8,7 @@ const multer = require('multer')
 
 const { getDb, getMainDb } = require('./database')
 const { isMultiUser, runInWorkspace, dataDir, uploadsDir, uploadsTmpDir, keepWorkspace } = require('./workspace')
-const { connectDevice, addSSEClient } = require('./whatsapp')
+const { keepConnecting, addSSEClient } = require('./whatsapp')
 const { initScheduler } = require('./scheduler')
 const { initSync, syncStatus } = require('./supabase-sync')
 const {
@@ -807,9 +807,7 @@ async function start() {
     // Auto-connect previously saved devices
     const connectSavedDevices = () => {
       for (const device of getDb().prepare('SELECT * FROM devices').all()) {
-        connectDevice(device.id).catch((e) =>
-          console.error(`Auto-connect device ${device.id} failed:`, e.message)
-        )
+        keepConnecting(device.id)
       }
     }
     if (isMultiUser()) {
