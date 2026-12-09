@@ -139,6 +139,7 @@ describe('STOP', () => {
   test('the number is found behind a private id', () => {
     expect(senderPhone({ remoteJid: '919876543210@s.whatsapp.net' })).toEqual({ phone: '919876543210', isPhone: true })
     expect(senderPhone({ remoteJid: '55555@lid', senderPn: '919876543210:3@s.whatsapp.net' })).toEqual({ phone: '919876543210', isPhone: true })
+    expect(senderPhone({ remoteJid: '55555@lid', remoteJidAlt: '919876543210@s.whatsapp.net' })).toEqual({ phone: '919876543210', isPhone: true })
     expect(senderPhone({ remoteJid: '55555@lid' })).toEqual({ phone: '55555', isPhone: false })
   })
 })

@@ -15,11 +15,14 @@ function samePhoneSql(a, b) {
 }
 
 // The sender's real number. WhatsApp may address a chat by a private id (…@lid);
-// the phone number is then in senderPn, when WhatsApp provides it.
+// the phone number is then in remoteJidAlt (Baileys 7; senderPn before), when WhatsApp provides it.
 function senderPhone(key) {
   const digits = (jid) => String(jid || '').split('@')[0].split(':')[0]
   const jid = key?.remoteJid || ''
-  if (jid.endsWith('@lid')) return { phone: digits(key.senderPn) || digits(jid), isPhone: !!key.senderPn }
+  if (jid.endsWith('@lid')) {
+    const pn = [key.remoteJidAlt, key.senderPn].find((j) => String(j || '').endsWith('@s.whatsapp.net'))
+    return { phone: digits(pn) || digits(jid), isPhone: !!pn }
+  }
   return { phone: digits(jid), isPhone: true }
 }
 

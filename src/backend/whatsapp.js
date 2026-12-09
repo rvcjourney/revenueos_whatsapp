@@ -65,7 +65,7 @@ let lastGoodVersion = null
 async function getWaVersion() {
   const { fetchLatestWaWebVersion, fetchLatestBaileysVersion } = await getBaileys()
   try {
-    const r = await fetchLatestWaWebVersion({ timeout: 10000 })
+    const r = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10000) })
     if (r.isLatest) return (lastGoodVersion = r.version)
   } catch {}
   if (lastGoodVersion) return lastGoodVersion
@@ -412,11 +412,14 @@ async function getGroupMembers(deviceId, groupId) {
   const sess = sessions.get(deviceKey(deviceId))
   if (!sess?.socket) throw new Error('Device not connected')
   const meta = await sess.socket.groupMetadata(groupId)
-  return meta.participants.map((p) => ({
-    jid: p.id,
-    phone: p.id.split('@')[0],
-    admin: p.admin || null,
-  }))
+  // Baileys 7: p.id may be a private id (…@lid); the number is then in p.phoneNumber, if shared.
+  // Members whose number WhatsApp hides are left out: their id is not a phone number.
+  return meta.participants
+    .map((p) => {
+      const pn = [p.id, p.phoneNumber].find((j) => String(j || '').endsWith('@s.whatsapp.net'))
+      return pn ? { jid: pn, phone: pn.split('@')[0].split(':')[0], admin: p.admin || null } : null
+    })
+    .filter(Boolean)
 }
 
 async function checkWhatsAppNumber(deviceId, phoneNumber) {
